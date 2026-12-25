@@ -26,6 +26,8 @@ tests := test-sig-xstate \
 $(objpfx)tst-userlink: $(shared-thread-library) $(objdir)/mach/libmachuser.so
 $(objpfx)test-sig-xstate: $(shared-thread-library)
 $(objpfx)test-sig-rpc-interrupted: $(shared-thread-library) $(objdir)/hurd/libhurduser.so
+tests += tst-select-slow-server
+$(objpfx)tst-select-slow-server: $(shared-thread-library) $(objdir)/hurd/libhurduser.so
 tests += tst-thread-names
 $(objpfx)tst-thread-names: $(shared-thread-library) $(objdir)/mach/libmachuser.so
 
