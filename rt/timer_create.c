@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,6 +34,7 @@ __timer_create (clockid_t clock_id, struct sigevent *evp, timer_t *timerid)
   int retval = -1;
   struct timer_node *newtimer = NULL;
   struct thread_node *thread = NULL;
+  bool thread_allocated = false;
 
   if (0
 #if defined _POSIX_CPUTIME && _POSIX_CPUTIME >= 0
@@ -49,8 +51,20 @@ __timer_create (clockid_t clock_id, struct sigevent *evp, timer_t *timerid)
       return -1;
     }
 
-  if (clock_id != CLOCK_REALTIME)
+  switch (clock_id)
     {
+    case CLOCK_REALTIME:
+    case CLOCK_MONOTONIC:
+      break;
+
+    case CLOCK_MONOTONIC_RAW:
+    case CLOCK_REALTIME_COARSE:
+    case CLOCK_MONOTONIC_COARSE:
+      /* These clocks can be read, but cannot drive a timer.  */
+      __set_errno (ENOTSUP);
+      return -1;
+
+    default:
       __set_errno (EINVAL);
       return -1;
     }
@@ -118,7 +132,10 @@ __timer_create (clockid_t clock_id, struct sigevent *evp, timer_t *timerid)
 
       /* If no existing thread has these attributes, try to allocate one.  */
       if (thread == NULL)
-	thread = __timer_thread_alloc (&newtimer->attr, clock_id);
+	{
+	  thread = __timer_thread_alloc (&newtimer->attr, clock_id);
+	  thread_allocated = thread != NULL;
+	}
 
       /* Out of luck; no threads are available.  */
       if (__glibc_unlikely (thread == NULL))
@@ -127,9 +144,10 @@ __timer_create (clockid_t clock_id, struct sigevent *evp, timer_t *timerid)
 	  goto unlock_bail;
 	}
 
-      /* If the thread is not running already, try to start it.  */
+      /* If the thread is not running already, try to start it.  It
+	 returns -1 when it cannot start a thread.  */
       if (! thread->exists
-	  && __builtin_expect (! __timer_thread_start (thread), 0))
+	  && __builtin_expect (__timer_thread_start (thread) < 0, 0))
 	{
 	  __set_errno (EAGAIN);
 	  goto unlock_bail;
@@ -142,7 +160,7 @@ __timer_create (clockid_t clock_id, struct sigevent *evp, timer_t *timerid)
     }
 
   newtimer->clock = clock_id;
-  newtimer->abstime = 0;
+  newtimer->expiry_clock = clock_id;
   newtimer->armed = 0;
   newtimer->thread = thread;
 
@@ -152,13 +170,14 @@ __timer_create (clockid_t clock_id, struct sigevent *evp, timer_t *timerid)
   if (__builtin_expect (retval, 0) == -1)
     {
     unlock_bail:
-      if (thread != NULL)
+      /* Only a thread made for this call goes back; the global signal
+	 thread does not belong to the free list and stays.  */
+      if (thread_allocated)
 	__timer_thread_dealloc (thread);
       if (newtimer != NULL)
-	{
-	  timer_delref (newtimer);
-	  __timer_dealloc (newtimer);
-	}
+	/* The reference from __timer_alloc is the last one: this gives the
+	   slot back to the free list once.  */
+	timer_delref (newtimer);
     }
 
   __pthread_mutex_unlock (&__timer_mutex);

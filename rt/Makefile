@@ -73,6 +73,18 @@ tests := tst-shm tst-timer tst-timer2 \
 	 tst-mqueue5 tst-mqueue6 tst-mqueue7 tst-mqueue8 tst-mqueue9 \
 	 tst-bz28213 \
 	 tst-timer3 tst-timer4 tst-timer5 \
+	 tst-timer-monotonic \
+	 tst-timer-fork-notify \
+	 tst-timer-thread-exit \
+	 tst-timer-delete-notify \
+	 tst-timer-overrun-reuse \
+	 tst-timer-short-interval \
+	 tst-timer-time-max \
+	 tst-timer-negative \
+	 tst-timer-settime-stale \
+	 tst-timer-thread-start \
+	 tst-timer-create-fail \
+	 tst-timer-settime-ref \
 	 tst-cpuclock2 tst-cputimer1 tst-cputimer2 tst-cputimer3 \
 	 tst-clock_nanosleep2 \
 	 tst-shm-cancel \

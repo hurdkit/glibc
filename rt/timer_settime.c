@@ -33,7 +33,7 @@ __timer_settime (timer_t timerid, int flags, const struct itimerspec *value,
   struct timer_node *timer;
   struct thread_node *thread = NULL;
   struct timespec now;
-  int have_now = 0, need_wakeup = 0;
+  int need_wakeup = 0;
   int retval = -1;
 
   timer = timer_id2ptr (timerid);
@@ -50,26 +50,31 @@ __timer_settime (timer_t timerid, int flags, const struct itimerspec *value,
       goto bail;
     }
 
-  /* Will need to know current time since this is a relative timer;
-     might as well make the system call outside of the lock now! */
-
-  if ((flags & TIMER_ABSTIME) == 0)
+  /* Negative seconds are no time, as Linux refuses them too.  A
+     negative interval would make the timer thread subtract time for
+     ever.  */
+  if (value->it_interval.tv_sec < 0 || value->it_value.tv_sec < 0)
     {
-      __clock_gettime (timer->clock, &now);
-      have_now = 1;
+      __set_errno (EINVAL);
+      goto bail;
     }
 
   __pthread_mutex_lock (&__timer_mutex);
-  timer_addref (timer);
 
   /* One final check of timer validity; this one is possible only
-     until we have the mutex, because it accesses the inuse flag. */
+     until we have the mutex, because it accesses the inuse flag.  The
+     reference is taken after the check: a timer deleted while this call
+     waited for the mutex must not be referenced, or giving that
+     reference back would put its slot on the free list twice.  */
 
   if (! timer_valid(timer))
     {
       __set_errno (EINVAL);
-      goto unlock_bail;
+      __pthread_mutex_unlock (&__timer_mutex);
+      goto bail;
     }
+
+  timer_addref (timer);
 
   if (ovalue != NULL)
     {
@@ -77,15 +82,7 @@ __timer_settime (timer_t timerid, int flags, const struct itimerspec *value,
 
       if (timer->armed)
 	{
-	  if (! have_now)
-	    {
-	      __pthread_mutex_unlock (&__timer_mutex);
-	      __clock_gettime (timer->clock, &now);
-	      have_now = 1;
-	      __pthread_mutex_lock (&__timer_mutex);
-	      timer_addref (timer);
-	    }
-
+	  __clock_gettime (timer->expiry_clock, &now);
 	  timespec_sub (&ovalue->it_value, &timer->expirytime, &now);
 	}
       else
@@ -107,15 +104,33 @@ __timer_settime (timer_t timerid, int flags, const struct itimerspec *value,
       || __builtin_expect (value->it_value.tv_nsec != 0, 1))
     {
       if ((flags & TIMER_ABSTIME) != 0)
-	/* The user specified the expiration time.  */
-	timer->expirytime = value->it_value;
+	{
+	  /* The user specified the expiration time.  */
+	  timer->expiry_clock = timer->clock;
+	  timer->expirytime = value->it_value;
+	}
       else
-	timespec_add (&timer->expirytime, &now, &value->it_value);
+	{
+	  timer->expiry_clock = CLOCK_MONOTONIC;
+	  __clock_gettime (CLOCK_MONOTONIC, &now);
+	  timespec_add (&timer->expirytime, &now, &value->it_value);
+	}
 
-      /* Only need to wake up the thread if timer is inserted
-	 at the head of the queue. */
+      /* The new timer may be the next one due, wherever it lands in the
+	 queue: wake up the thread.  */
       if (thread != NULL)
-	need_wakeup = __timer_thread_queue_timer (thread, timer);
+	{
+	  /* The thread may have ended in a notification; start another on
+	     its node so the timer has one.  */
+	  if (! thread->exists
+	      && __timer_thread_start (thread) < 0)
+	    {
+	      __set_errno (EAGAIN);
+	      goto unlock_bail;
+	    }
+	  __timer_thread_queue_timer (thread, timer);
+	  need_wakeup = 1;
+	}
       timer->armed = 1;
     }
 
